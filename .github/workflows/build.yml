@@ -1,0 +1,69 @@
+name: Build patched vodka.exe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - name: Check out this repo (holds the patch)
+        uses: actions/checkout@v4
+        with:
+          path: patch-repo
+
+      - name: Check out vodka-rdna v1.4.0
+        uses: actions/checkout@v4
+        with:
+          repository: VGLALALA/vodka-rdna
+          ref: v1.4.0
+          path: src
+
+      - name: Apply the Radio patch
+        shell: pwsh
+        working-directory: src
+        run: |
+          git apply --whitespace=nowarn ../patch-repo/vodka-radio-driving.patch
+          if ($LASTEXITCODE -ne 0) { throw "Patch did not apply" }
+          git diff --stat
+
+      - name: Find dxc.exe (DirectX Shader Compiler)
+        shell: pwsh
+        run: |
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits\10\bin"
+          $dxc = Get-ChildItem "$kits\*\x64\dxc.exe" -ErrorAction SilentlyContinue |
+            Sort-Object { [version](Split-Path (Split-Path $_.DirectoryName) -Leaf) } -Descending |
+            Select-Object -First 1
+          if (-not $dxc) { throw "dxc.exe not found in the Windows SDK on this runner" }
+          "DXC=$($dxc.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          Write-Host "Using $($dxc.FullName)"
+
+      - name: Install Rust toolchain (version from rust-toolchain.toml)
+        shell: pwsh
+        working-directory: src
+        run: |
+          rustup show
+          cargo --version
+
+      - name: Run the new Radio unit test (informational)
+        continue-on-error: true
+        shell: pwsh
+        working-directory: src
+        env:
+          RUSTFLAGS: -C target-cpu=x86-64-v3
+        run: cargo test --locked -p larp-hle radio_key_is_driving_only_and_suppresses_rb
+
+      - name: Build vodka.exe
+        shell: pwsh
+        working-directory: src
+        env:
+          RUSTFLAGS: -C target-cpu=x86-64-v3
+        run: cargo build --release --locked -p larp --target x86_64-pc-windows-msvc
+
+      - name: Upload vodka.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: vodka-exe-radio-patch
+          path: src/target/x86_64-pc-windows-msvc/release/vodka.exe
+          if-no-files-found: error
