@@ -1,0 +1,183 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 4b886dc..965c290 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,9 @@
+ # Changelog
+ 
++## Unreleased
++
++- **Driving-only `Radio` binding**: `Radio = Q` in `bindings.ini` (or `F10 -> Controls -> Driving Radio`) sends `DpadLeft` only while driving a vehicle/boat outside Cinematic Camera and withholds that key from every other mapping (e.g. `RB = Q`), so it never fires Car Fire. On foot it is ignored, so `Q` stays Cover. Default: `none`.
++
+ ## 1.4.0 — RX 9000 hang fix, safe AMD Fast-FP recovery, launcher bindings fix, even pacing, and Chinese F10 menu
+ 
+ - **RX 9000 (RDNA 4) no longer hangs on the first world frame (#76)**: full fast float math (`FAST_FP` `0x1f`, `FAST_MUL_LEGACY`) stays on by default on RX 9070 XT / 9070 / 9060 XT (Navi 48 `0x7550`–`0x755F`, Navi 44 `0x7590`–`0x759F`), fixing the `Gather_Classified_0` (`c7feccae4e01e454`, `0x887A0006`) hang (#65, #56, #60, #61, #67, #70–#73) and dark squares on sky edges (#58). `LARP_AMD_FAST_FP=1` forces full fast math on any AMD card; `LARP_AMD_FAST_FP=0` forces NaN/Inf-safe math on any AMD card, RDNA 4 included.
+diff --git a/crates/larp-hle/src/modules/gameinput/mnk.rs b/crates/larp-hle/src/modules/gameinput/mnk.rs
+index cd470d3..1995994 100644
+--- a/crates/larp-hle/src/modules/gameinput/mnk.rs
++++ b/crates/larp-hle/src/modules/gameinput/mnk.rs
+@@ -348,6 +348,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
+     ControlMeta { key: "Handbrake", aliases: &[], label: "Driving Handbrake (A)", about: "Land-vehicle handbrake when KeyboardDriving=1 (boats keep Space=X to jump).", default_text: "Space" },
+     ControlMeta { key: "AircraftYawLeft", aliases: &["aircraft_yaw_left", "YawLeft"], label: "Aircraft Yaw Left (X)", about: "Yaw left in aircraft when KeyboardDriving=1 (Space fires RB when Q is yaw).", default_text: "Q" },
+     ControlMeta { key: "AircraftYawRight", aliases: &["aircraft_yaw_right", "YawRight"], label: "Aircraft Yaw Right (B)", about: "Yaw right in aircraft when KeyboardDriving=1 (default E; Delete disables).", default_text: "E" },
++    ControlMeta { key: "Radio", aliases: &["DrivingRadio"], label: "Driving Radio (D-Pad Left)", about: "While driving (not Cinematic Camera): sends D-Pad Left (Radio) and is withheld from RB / other mappings so it cannot fire. Ignored on foot. Delete disables.", default_text: "none" },
+     ControlMeta { key: "Headlights", aliases: &["headlights"], label: "Vehicle Headlights (Native)", about: "Native PC headlights toggle in cars without ducking (requires NativeActions=1).", default_text: "H" },
+     ControlMeta { key: "QuickThrow", aliases: &["quick_throw"], label: "Quick Throw / Detonate", about: "Native PC quick-throw while aiming and detonate explosives (requires NativeActions=1).", default_text: "G" },
+     ControlMeta { key: "SwitchShoulder", aliases: &["switch_shoulder"], label: "Switch Shoulder (Aiming)", about: "Native PC camera shoulder swap while aiming on foot without jumping (requires NativeActions=1).", default_text: "X" },
+@@ -381,6 +382,7 @@ VehicleAim = Mouse2
+ Handbrake = Space
+ AircraftYawLeft = Q
+ AircraftYawRight = E
++Radio = none
+ Focus = CapsLock, Mouse4
+ RightStickMouse = Alt
+ MoveUp = W
+@@ -458,6 +460,10 @@ struct Bindings {
+     /// Aircraft yaw left / right keys (`Seat::AircraftPilot` -> `X` / `B`; default Q / E).
+     aircraft_yaw_left: u8,
+     aircraft_yaw_right: u8,
++    /// Driving-only Radio key (`Seat::Driver` / `Seat::BoatDriver`, not in Cinematic Camera):
++    /// presses `DpadLeft` and is withheld from every other button mapping (e.g. `RB = Q`),
++    /// so it cannot fire the vehicle weapon. On foot it is ignored. `0` = unbound (default).
++    radio: u8,
+     /// Modifier held under `NativeAim = 1` to steer the analog Right Stick with the mouse
+     /// (carjacking / lockpicking / fishing; default Alt).
+     right_stick_mouse: u8,
+@@ -651,6 +657,7 @@ fn parse(file: &str) -> Result<Bindings, String> {
+         handbrake: 0x20,
+         aircraft_yaw_left: b'Q',
+         aircraft_yaw_right: b'E',
++        radio: 0,
+         right_stick_mouse: 0x12,
+     };
+     let mut focus_explicit = false;
+@@ -762,6 +769,10 @@ fn parse(file: &str) -> Result<Bindings, String> {
+             b.aircraft_yaw_right = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+             continue;
+         }
++        if out.eq_ignore_ascii_case("Radio") || out.eq_ignore_ascii_case("DrivingRadio") {
++            b.radio = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
++            continue;
++        }
+         if out.eq_ignore_ascii_case("RightStickMouse") || out.eq_ignore_ascii_case("right_stick_mouse") {
+             b.right_stick_mouse = if is_unbound(input) { 0 } else { key(input).ok_or_else(err)? };
+             continue;
+@@ -1145,6 +1156,9 @@ pub(crate) fn format_binding(control_key: &str) -> String {
+     if control_key.eq_ignore_ascii_case("AircraftYawRight") {
+         return fmt_one(b.aircraft_yaw_right);
+     }
++    if control_key.eq_ignore_ascii_case("Radio") {
++        return fmt_one(b.radio);
++    }
+     if control_key.eq_ignore_ascii_case("Headlights") {
+         return fmt_one(b.native_actions.headlights);
+     }
+@@ -1345,6 +1359,9 @@ fn eval_pad(
+     let driving = in_world && matches!(seat, Seat::Driver | Seat::BoatDriver);
+     let handbrake_active =
+         in_world && seat == Seat::Driver && !cinematic && !quick_nav_held && b.handbrake != 0;
++    // Driving-only Radio key: yields to Quick Navigation (whose `MARKERS [Tab][Q]` prompt
++    // needs the normal on-foot mapping) and to Cinematic Camera.
++    let radio_active = driving && !cinematic && !quick_nav_held && b.radio != 0;
+     let piloting = in_world && seat == Seat::AircraftPilot && !quick_nav_held;
+     let yaw_left_vk = if piloting { b.aircraft_yaw_left } else { 0 };
+     let yaw_right_vk = if piloting { b.aircraft_yaw_right } else { 0 };
+@@ -1383,6 +1400,7 @@ fn eval_pad(
+         .filter(|&&(vk, _)| {
+             !(driving && lean_key(vk))
+                 && !(handbrake_active && vk == b.handbrake)
++                && !(radio_active && vk == b.radio)
+                 && !(yaw_left_vk != 0 && vk == yaw_left_vk)
+                 && !(yaw_right_vk != 0 && vk == yaw_right_vk)
+                 && !(shoot_fallback_vk != 0 && vk == shoot_fallback_vk)
+@@ -1395,6 +1413,9 @@ fn eval_pad(
+     if handbrake_active && held(b.handbrake) {
+         buttons |= A;
+     }
++    if radio_active && held(b.radio) {
++        buttons |= LEFT;
++    }
+     if yaw_left_vk != 0 && held(yaw_left_vk) {
+         buttons |= X;
+     }
+@@ -1907,6 +1928,32 @@ mod tests {
+         assert_eq!(b.right_stick_mouse, 0xA4);
+     }
+ 
++    #[test]
++    fn radio_key_is_driving_only_and_suppresses_rb() {
++        // Q = Cover (RB) on foot, Radio (DpadLeft) while driving. Q must not stay on DpadLeft.
++        let b = parse(
++            "RB = Q, Mouse5\nDpadLeft = Left\nDpadDown = Down\nRadio = Q\nHandbrake = Space\nX = Space\n",
++        )
++        .expect("radio bindings parse");
++        assert_eq!(b.radio, b'Q');
++        let q = |vk: u8| vk == b'Q';
++        let pad = |seat, cinematic, held: &dyn Fn(u8) -> bool| {
++            eval_pad(&b, held, &[], seat, cinematic, false, UiMode::None, PadState::default(), 0, [0.0; 2])
++        };
++        // On foot: Q = RB (Cover), no Radio.
++        assert_eq!(pad(Seat::None, false, &q).buttons, RIGHT_SHOULDER);
++        // Driving: Q = DpadLeft only; RB (Car Fire) suppressed. Other RB keys still work.
++        assert_eq!(pad(Seat::Driver, false, &q).buttons, LEFT);
++        assert_eq!(pad(Seat::Driver, false, &|vk| vk == 0x06).buttons, RIGHT_SHOULDER);
++        // Cinematic Camera: Radio override yields to the normal mapping.
++        assert_eq!(pad(Seat::Driver, true, &q).buttons, RIGHT_SHOULDER);
++        // Quick Navigation held (DpadDown): Q keeps its `MARKERS [Tab][Q]` meaning.
++        let nav = |vk: u8| vk == b'Q' || vk == 0x28;
++        assert_eq!(pad(Seat::Driver, false, &nav).buttons, RIGHT_SHOULDER | DOWN);
++        // Unbound by default.
++        assert_eq!(stock_bindings().radio, 0);
++    }
++
+     #[test]
+     fn driving_remaps_gas_brake_lean_handbrake_and_cinematic_auto_drive() {
+         let b = stock_bindings();
+diff --git a/crates/larp-hle/src/settings/zh.rs b/crates/larp-hle/src/settings/zh.rs
+index 75b7fb1..6947499 100644
+--- a/crates/larp-hle/src/settings/zh.rs
++++ b/crates/larp-hle/src/settings/zh.rs
+@@ -283,6 +283,7 @@ pub(super) fn binding(key: &str) -> Option<(&'static str, &'static str)> {
+         "Handbrake" => ("驾驶手刹 (A)", "开启键盘驾驶时的陆地载具手刹 (船只仍保留 Space=X 跳跃)。"),
+         "AircraftYawLeft" => ("飞机左偏航 (X)", "开启键盘驾驶时的飞行器左偏航 (Q 为偏航时 Space 触发 RB)。"),
+         "AircraftYawRight" => ("飞机右偏航 (B)", "开启键盘驾驶时的飞行器右偏航 (默认 E；按 Delete 清除)。"),
++        "Radio" => ("驾驶电台 (方向键左)", "驾驶时 (非电影镜头) 发送方向键左 (电台)，且不会触发 RB / 开火；步行时无效。"),
+         "Headlights" => ("载具车灯 (原生)", "原生 PC 车灯开关，不会触发低头 (需开启原生 PC 动作)。"),
+         "QuickThrow" => ("快速投掷 / 引爆", "瞄准时快速投掷与引爆炸药 (需开启原生 PC 动作)。"),
+         "SwitchShoulder" => ("切换左右肩 (瞄准)", "步行瞄准时切换左右肩视角而不跳跃 (需开启原生 PC 动作)。"),
+diff --git a/launcher/src-tauri/src/bindings.rs b/launcher/src-tauri/src/bindings.rs
+index ec62a25..6a775c0 100644
+--- a/launcher/src-tauri/src/bindings.rs
++++ b/launcher/src-tauri/src/bindings.rs
+@@ -39,6 +39,7 @@ pub const ACTION_KEYS: &[&str] = &[
+     "Handbrake",
+     "AircraftYawLeft",
+     "AircraftYawRight",
++    "Radio",
+     "Focus",
+     "RightStickMouse",
+     "LookUp",
+@@ -58,6 +59,7 @@ const BACKFILL_ACTIONS: &[&str] = &[
+     "Handbrake",
+     "AircraftYawLeft",
+     "AircraftYawRight",
++    "Radio",
+     "Focus",
+     "RightStickMouse",
+ ];
+@@ -122,6 +124,7 @@ impl Default for Bindings {
+             ("Handbrake", &["Space"][..]),
+             ("AircraftYawLeft", &["Q"][..]),
+             ("AircraftYawRight", &["E"][..]),
++            ("Radio", &[][..]),
+             ("Focus", &["CapsLock", "Mouse4"][..]),
+             ("RightStickMouse", &["Alt"][..]),
+             ("LookUp", &["I"][..]),
+@@ -494,6 +497,7 @@ pub fn format_ini(b: &Bindings) -> String {
+         "Handbrake",
+         "AircraftYawLeft",
+         "AircraftYawRight",
++        "Radio",
+         "Focus",
+         "RightStickMouse",
+     ] {
